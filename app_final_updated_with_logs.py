@@ -916,16 +916,21 @@ sheet_name = pick_sheet(file_bytes, uploaded.name, "Sheet containing NAV data", 
 # ── Reset filters when a new file / sheet is loaded ──────────────────
 FILTER_KEYS = ['date_format', 'freq_choice', 'f_bench', 'f_portfolios', 'f_all', 'f_start', 'f_end',
                'f_common', 'rf_mode', 'rf_rate', '_rf_rate_saved', 'nav_rebase']
-file_sig = hashlib.md5(file_bytes).hexdigest()[:12] + '|' + str(sheet_name)
+# file_id changes on every upload, so uploading the SAME file again also starts fresh
+file_sig = (hashlib.md5(file_bytes).hexdigest()[:12] + '|' + str(getattr(uploaded, 'file_id', ''))
+            + '|' + str(sheet_name))
 if st.session_state.get('_file_sig') != file_sig:
     for k in FILTER_KEYS:
         st.session_state.pop(k, None)
+    # Settings saved in the link are used only for the first file of a visit (a shared link).
+    # Any later upload or sheet change starts from the defaults instead.
+    st.session_state['_ignore_qp'] = st.session_state.get('_file_sig') is not None
     st.session_state['_file_sig'] = file_sig
     st.session_state['_qp_applied'] = False
     st.session_state['_qp_data_applied'] = False
     log.info("New file/sheet detected (%s) — filters reset", file_sig)
 
-qp = st.query_params
+qp = {} if st.session_state.get('_ignore_qp') else st.query_params
 # Settings from a shared link are applied once per file (never override later user choices)
 if not st.session_state.get('_qp_data_applied'):
     if qp.get('df') in A_DATE_FORMATS:
@@ -1055,10 +1060,30 @@ if not st.session_state.get('_qp_applied'):
 if 'rf_rate' not in st.session_state:
     st.session_state['rf_rate'] = st.session_state.get('_rf_rate_saved', DEFAULT_RF_PCT)
 
+def _reset_filters(keys=tuple(FILTER_KEYS)):
+    """Clear every filter choice and the settings saved in the link, then rebuild the defaults."""
+    for k in keys:
+        st.session_state.pop(k, None)
+    st.session_state['_qp_applied'] = False
+    st.session_state['_qp_data_applied'] = False
+    st.session_state['_ignore_qp'] = True
+    try:
+        st.query_params.clear()
+    except Exception as e:
+        log.warning("Could not clear query params: %s", e)
+    log.info("Filters reset by user")
+
+
 with st.container(border=True):
-    st.markdown('<div class="section-title" style="font-size:15px;margin-top:0">🎛️ Filters '
-                '<span style="font-size:12px;color:#6B85A8;font-weight:400">· apply to every tab</span></div>',
-                unsafe_allow_html=True)
+    ft_title, ft_reset = st.columns([5, 1])
+    with ft_title:
+        st.markdown('<div class="section-title" style="font-size:15px;margin-top:0">🎛️ Filters '
+                    '<span style="font-size:12px;color:#6B85A8;font-weight:400">· apply to every tab</span></div>',
+                    unsafe_allow_html=True)
+    with ft_reset:
+        st.button("↺ Reset filters", key='reset_filters', on_click=_reset_filters, width='stretch',
+                  help="Go back to the default choices: first 5 portfolios, full date range, "
+                       "guessed benchmark, 6.5% risk-free rate. Also clears the settings saved in the link.")
 
     fc_port, fc_bench = st.columns([3, 2])
 
@@ -1330,8 +1355,15 @@ with st.expander("📄 Download factsheets  ·  PDF / Risk return profile (Word)
                 log.info("Risk return profile built: %s (%d bytes)", fname, len(data))
             except ImportError as e:
                 log.error("Risk return module could not load: %s", e, exc_info=True)
-                st.error("The risk return profile needs the **python-docx** package. Install it with "
-                         "`python -m pip install python-docx` (it is in requirements.txt), then restart the app.")
+                missing = getattr(e, 'name', None) or str(e)
+                if missing == 'riskreturn':
+                    st.error("The file **riskreturn.py** is missing next to the app. "
+                             "Add it to the project folder (and push it to GitHub for the live app).")
+                else:
+                    pkg = 'python-docx' if missing == 'docx' else missing
+                    st.error(f"The risk return profile needs the **{pkg}** package. Install it with "
+                             f"`python -m pip install {pkg}` (add it to requirements.txt for the live app), "
+                             "then restart the app.")
             except Exception as e:
                 log.error("Risk return profile build failed: %s", e, exc_info=True)
                 st.error("Could not build the risk return profile. See the technical details below.")
@@ -1342,8 +1374,14 @@ with st.expander("📄 Download factsheets  ·  PDF / Risk return profile (Word)
                 import factsheet as FS
             except ImportError as e:
                 log.error("Factsheet module could not load: %s", e, exc_info=True)
-                st.error("Factsheets need the **matplotlib** package. Install it with "
-                         "`python -m pip install matplotlib` (it is in requirements.txt), then restart the app.")
+                missing = getattr(e, 'name', None) or str(e)
+                if missing == 'factsheet':
+                    st.error("The file **factsheet.py** is missing next to the app. "
+                             "Add it to the project folder (and push it to GitHub for the live app).")
+                else:
+                    st.error(f"Factsheets need the **{missing}** package. Install it with "
+                             f"`python -m pip install {missing}` (add it to requirements.txt for the live app), "
+                             "then restart the app.")
             else:
                 tol = 7 if np.isnan(median_gap) else max(7.0, 1.5 * median_gap)
                 items = [{'name': p, 'nav': df[p], 'nav_full': df_all[p]} for p in fs_ports]
