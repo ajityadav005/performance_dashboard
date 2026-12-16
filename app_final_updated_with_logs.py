@@ -18,6 +18,7 @@ Logging strategy
 
 import io
 import re
+import json
 import hashlib
 import streamlit as st
 import pandas as pd
@@ -52,9 +53,144 @@ st.set_page_config(
 log.debug("Streamlit page config applied")
 
 # ─────────────────────────────────────────────
-# THEME / CSS
+# THEME / CSS  (dark by default; "Light mode" switch in the header)
 # ─────────────────────────────────────────────
-st.markdown("""
+if 'light_mode' not in st.session_state:                    # a shared link can open in light mode
+    st.session_state['light_mode'] = st.query_params.get('theme') == 'light'
+LIGHT = bool(st.session_state['light_mode'])
+
+# Dark-theme colour → light-theme colour (by RGB, so hex and rgba() with any alpha both map)
+_LIGHT_HEX = {
+    # backgrounds
+    '#04080F': '#F5F7FB', '#0A1220': '#FFFFFF', '#0D1626': '#FFFFFF', '#111E35': '#EAF1FA',
+    '#0F1A2E': '#F1F5F9', '#12203A': '#EEF4FB', '#16233A': '#FFFFFF', '#1A2B45': '#E2E8F0',
+    '#243855': '#CBD5E1', '#2C4468': '#94A3B8', '#3D5470': '#94A3B8', '#0F172A': '#F1F5F9',
+    # text
+    '#FFFFFF': '#0F172A', '#E8EFF8': '#0F172A', '#E2EAF4': '#1E293B', '#C8D8EA': '#334155',
+    '#B8D8EA': '#075985', '#8BAAC8': '#475569', '#6B85A8': '#64748B', '#6B7F99': '#64748B',
+    # accents and series colours (darker so they read on white)
+    '#00CFFF': '#0284C7', '#A78BFA': '#7C3AED', '#FFB84D': '#C2410C', '#F472B6': '#DB2777',
+    '#38BDF8': '#0E7490', '#E879F9': '#A21CAF', '#FACC15': '#A16207', '#60A5FA': '#2563EB',
+    '#FB923C': '#EA580C', '#818CF8': '#4F46E5', '#FCD34D': '#B45309', '#67E8F9': '#0891B2',
+    '#C084FC': '#9333EA', '#FCA5A5': '#B91C1C', '#93C5FD': '#1D4ED8', '#94A3B8': '#64748B',
+    # good / bad
+    '#FF4E6A': '#DC2626', '#FF8A9B': '#DC2626', '#00E5A0': '#059669', '#FFC2CC': '#991B1B',
+    '#B8EAD8': '#065F46', '#FFD9A0': '#92400E',
+}
+_LIGHT_RGB = {tuple(int(k[i:i + 2], 16) for i in (1, 3, 5)): tuple(int(v[i:i + 2], 16) for i in (1, 3, 5))
+              for k, v in _LIGHT_HEX.items()}
+_LIGHT_RGB[(10, 18, 32)] = (255, 255, 255)
+_LIGHT_RGB[(26, 43, 69)] = (148, 163, 184)
+_LIGHT_RGB[(36, 56, 85)] = (148, 163, 184)
+_LIGHT_RGB[(15, 26, 46)] = (241, 245, 249)
+_LIGHT_RGB[(107, 133, 168)] = (100, 116, 139)
+_LIGHT_RGB[(255, 255, 255)] = (15, 23, 42)          # white lines / overlays → dark, keeping their alpha
+_COLOR_RE = re.compile(r'#([0-9A-Fa-f]{6})\b|rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(,\s*[\d.]+\s*)?\)')
+
+
+def to_light(text: str) -> str:
+    """Swap every dark-theme colour in a CSS / HTML / JSON string for its light-theme colour."""
+    def _swap(m):
+        if m.group(1):
+            rgb = tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4))
+            new = _LIGHT_RGB.get(rgb)
+            return '#%02X%02X%02X' % new if new else m.group(0)
+        rgb = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
+        new = _LIGHT_RGB.get(rgb)
+        if not new:
+            return m.group(0)
+        a = m.group(5)
+        return f"rgba({new[0]},{new[1]},{new[2]}{a.replace(' ', '')})" if a else f"rgb({new[0]},{new[1]},{new[2]})"
+    return _COLOR_RE.sub(_swap, text)
+
+
+def themed(text: str) -> str:
+    """Return text as-is in dark mode, recoloured in light mode."""
+    return to_light(text) if LIGHT else text
+
+
+def md(body, *args, **kwargs):
+    """st.markdown that recolours inline HTML colours in light mode."""
+    return st.markdown(themed(body) if isinstance(body, str) else body, *args, **kwargs)
+
+
+# Extra rules for Streamlit's own widgets, which take their colours from the dark theme file
+LIGHT_EXTRA_CSS = """
+<style>
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] { background: #F5F7FB !important; }
+[data-testid="stMarkdownContainer"] code { background: #EEF2F7 !important; color: #0F172A !important; }
+/* inputs: number, date, text, multiselect, file drop zone */
+[data-baseweb="input"], [data-baseweb="input"] > div, [data-baseweb="base-input"],
+[data-baseweb="textarea"], div[data-baseweb="select"] > div,
+[data-testid="stNumberInputContainer"], [data-testid="stFileUploaderDropzone"] {
+    background-color: #FFFFFF !important; border-color: #CBD5E1 !important; }
+[data-baseweb="input"] input, [data-baseweb="base-input"] input, textarea, [data-testid="stNumberInput"] input {
+    background-color: #FFFFFF !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; }
+[data-testid="stNumberInput"] button { background-color: #F1F5F9 !important; color: #0F172A !important; }
+[data-testid="stNumberInput"] button svg { fill: #334155 !important; }
+[data-baseweb="tag"] { background-color: #E0F2FE !important; }
+[data-baseweb="tag"] span, [data-baseweb="tag"] svg { color: #075985 !important; fill: #075985 !important; }
+/* buttons */
+.stButton > button, .stDownloadButton > button, [data-testid="stBaseButton-secondary"],
+[data-testid="stFileUploaderDropzone"] button {
+    background-color: #FFFFFF !important; color: #0F172A !important; border: 1px solid #CBD5E1 !important; }
+.stButton > button:hover, .stDownloadButton > button:hover { border-color: #0284C7 !important; color: #0284C7 !important; }
+.stButton > button p, .stDownloadButton > button p { color: inherit !important; }
+[data-testid="stBaseButton-primary"] { background-color: #0284C7 !important; color: #FFFFFF !important; }
+[data-testid="stBaseButton-primary"] p { color: #FFFFFF !important; }
+/* radio / checkbox / toggle */
+[data-baseweb="radio"] div:first-child, [data-baseweb="checkbox"] span { border-color: #94A3B8 !important; }
+/* expanders, alerts, popovers, tooltips, calendar */
+[data-testid="stExpander"] details { border-color: #CBD5E1 !important; background-color: #FFFFFF !important; }
+[data-testid="stExpander"] summary:hover { background-color: #F1F5F9 !important; }
+[data-testid="stExpander"] summary svg { fill: #334155 !important; color: #334155 !important; }
+[data-testid="stAlertContentInfo"], [data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) { background-color: #E0F2FE !important; }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) { background-color: #FEF3C7 !important; }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) { background-color: #FEE2E2 !important; }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) { background-color: #DCFCE7 !important; }
+[data-testid="stTooltipContent"], div[data-baseweb="tooltip"] > div { background-color: #FFFFFF !important; color: #0F172A !important; border: 1px solid #CBD5E1; }
+div[data-baseweb="calendar"], div[data-baseweb="calendar"] * { background-color: #FFFFFF !important; color: #0F172A !important; }
+div[data-baseweb="calendar"] [aria-selected="true"] { background-color: #0284C7 !important; color: #FFFFFF !important; }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: #475569 !important; }
+[data-testid="stTooltipIcon"] svg, [data-testid="stTooltipHoverTarget"] svg { stroke: #64748B !important; color: #64748B !important; }
+/* tables shown as HTML in light mode */
+.lt-wrap { overflow: auto; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 8px; background: #FFFFFF; }
+.lt-wrap table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.lt-wrap th, .lt-wrap td { padding: 6px 12px; border-bottom: 1px solid #E2E8F0; white-space: nowrap; color: #0F172A; }
+.lt-wrap thead th { position: sticky; top: 0; background: #F1F5F9; color: #334155 !important; font-weight: 600;
+                    text-align: right; z-index: 1; }
+.lt-wrap tbody th { text-align: left; color: #334155 !important; font-weight: 500; background: #FFFFFF; }
+.lt-wrap td { font-family: 'Space Mono', monospace; font-size: 12.5px; }
+.lt-wrap tbody tr:hover td, .lt-wrap tbody tr:hover th { background-color: #F8FAFC; }
+/* dashboard title: one solid navy blue (no fade) */
+.dash-title { background: none !important; color: #1E3A5F !important; -webkit-text-fill-color: #1E3A5F !important; }
+/* Streamlit 1.5x+ widgets (react-aria): select, multiselect, date, number, text */
+[data-testid="stSelectbox"] [role="group"], [data-testid="stMultiSelect"] [role="group"],
+[data-testid="stDateInputField"], [data-testid="stNumberInputContainer"], [data-testid="stTextInput"] [role="group"],
+[data-testid="stFileChip"] {
+    background-color: #FFFFFF !important; border-color: #CBD5E1 !important; }
+[data-testid="stSelectbox"] [role="group"] *, [data-testid="stDateInputField"] *,
+[data-testid="stNumberInputContainer"] input, [data-testid="stFileChip"] * {
+    color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; }
+[data-testid="stSelectbox"] svg, [data-testid="stMultiSelect"] svg, [data-testid="stDateInputField"] svg { color: #475569 !important; }
+[data-testid="stMultiSelect"] [data-tag] { background-color: #E0F2FE !important; border: 1px solid #BAE6FD !important; }
+[data-testid="stMultiSelect"] [data-tag] * { color: #075985 !important; }
+[data-testid="stMultiSelect"] input { color: #0F172A !important; }
+/* radio circles and check boxes that are not selected */
+[data-testid="stRadioOption"]:not([data-selected="true"]) > div > div:first-child,
+[data-testid="stCheckbox"]:not([data-selected="true"]):has(input:not([role="switch"])) label > div:first-of-type {
+    background-color: #FFFFFF !important; border: 1px solid #94A3B8 !important; }
+/* dropdown lists, date picker and other pop-ups */
+[role="listbox"], [role="dialog"], [data-placement] { background-color: #FFFFFF !important; color: #0F172A !important; }
+[role="option"] { background-color: #FFFFFF !important; color: #0F172A !important; }
+[role="option"] * { color: #0F172A !important; }
+[role="option"]:hover, [role="option"][data-focused], [role="option"][data-hovered] { background-color: #F1F5F9 !important; }
+[role="option"][aria-selected="true"], [role="option"][data-selected] { background-color: #E0F2FE !important; }
+[role="dialog"] [role="grid"] *, [data-placement] [role="grid"] * { color: #0F172A !important; }
+</style>
+"""
+
+_CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=Space+Mono:wght@400;700&family=DM+Sans:wght@300;400;500&display=swap');
 
@@ -373,7 +509,8 @@ header {visibility: hidden;}
     max-width: 1400px;
 }
 </style>
-""", unsafe_allow_html=True)
+"""
+st.markdown(to_light(_CSS) + LIGHT_EXTRA_CSS if LIGHT else _CSS, unsafe_allow_html=True)
 
 # ─────────────────────────────────────────────
 # PALETTE (no red/green for portfolios)
@@ -383,6 +520,8 @@ PALETTE = [
     '#E879F9', '#FACC15', '#60A5FA', '#FB923C', '#818CF8',
     '#FCD34D', '#67E8F9', '#C084FC', '#FCA5A5', '#93C5FD',
 ]
+if LIGHT:
+    PALETTE = [_LIGHT_HEX.get(c, c) for c in PALETTE]
 
 PLOTLY_LAYOUT = dict(
     paper_bgcolor='rgba(0,0,0,0)',
@@ -471,6 +610,41 @@ def text_table(num_df: pd.DataFrame, fmt, style_fn=None, axis=0):
             css = pd.DataFrame({c: style_fn(num_df[c]) for c in num_df.columns}, index=num_df.index)
         sty = sty.apply(lambda _: css, axis=None)
     return sty
+
+
+def show_chart(fig, **kwargs):
+    """st.plotly_chart, recoloured for light mode."""
+    if LIGHT:
+        fig = go.Figure(json.loads(to_light(fig.to_json())))
+        fig.update_layout(modebar=dict(bgcolor='rgba(0,0,0,0)', color='#64748B', activecolor='#0284C7'))
+        for tr in fig.data:                      # text drawn inside coloured bars stays white
+            if getattr(tr, 'textposition', None) == 'inside':
+                tr.update(textfont_color='#FFFFFF', insidetextfont_color='#FFFFFF')
+    return st.plotly_chart(fig, **kwargs)
+
+
+def show_table(data, height=None, hide_index=False, **kwargs):
+    """
+    st.dataframe in dark mode. In light mode Streamlit's table grid would stay dark (it is drawn on a
+    canvas the page styles cannot reach), so the table is shown as a styled HTML table instead,
+    keeping the same cell colours (recoloured for light mode).
+    """
+    if not LIGHT:
+        if height is not None:
+            kwargs['height'] = height
+        return st.dataframe(data, hide_index=hide_index, **kwargs)
+    sty = data if hasattr(data, 'to_html') and not isinstance(data, pd.DataFrame) else None
+    if sty is None:
+        frame = data.copy()
+        num = frame.select_dtypes('number').columns
+        sty = frame.style.format({c: '{:.2f}' for c in num}, na_rep='—')
+    if hide_index:
+        sty = sty.hide(axis='index')
+    elif any(n is not None for n in sty.data.index.names):
+        sty = sty.hide(axis='index', names=True)     # no extra header row just for the index name
+    html = to_light(sty.to_html())
+    max_h = f"max-height:{height}px;" if height else "max-height:520px;"
+    md(f'<div class="lt-wrap" style="{max_h}">{html}</div>', unsafe_allow_html=True)
 
 
 def fmt_val(v, decimals=2):
@@ -744,14 +918,18 @@ HOW_TO = {
 def how_to(key: str):
     """Collapsible 'How to read this' guide at the top of a tab."""
     with st.expander("ℹ️ How to read this"):
-        st.markdown(HOW_TO[key])
+        md(HOW_TO[key])
 
 
 # ─────────────────────────────────────────────
 # HEADER
 # ─────────────────────────────────────────────
 log.debug("Rendering dashboard header")
-st.markdown("""
+_hdr_l, _hdr_r = st.columns([6, 1], vertical_alignment='center')
+with _hdr_r:
+    st.toggle("☀️ Light mode", key='light_mode', help="Switch between the dark and light look. "
+              "Numbers and charts stay the same.")
+_hdr_l.markdown(themed("""
 <div class="dash-header">
   <div style="width:40px;height:40px;background:linear-gradient(135deg,#00CFFF,#A78BFA);border-radius:10px;
               display:flex;align-items:center;justify-content:center;font-family:'Space Mono';font-weight:700;
@@ -761,7 +939,7 @@ st.markdown("""
     <div class="dash-sub">Upload NAV data · Pick portfolios, benchmark &amp; dates · Explore performance</div>
   </div>
 </div>
-""", unsafe_allow_html=True)
+"""), unsafe_allow_html=True)
 
 
 # ─────────────────────────────────────────────
@@ -783,7 +961,7 @@ with info_col:
     help_slot = st.empty()
 
 with help_slot.container():
-    st.markdown("""
+    md("""
     <div class="info-box">
     📋 <b>Format:</b> First column = Date<br>
     &nbsp;&nbsp;&nbsp;&nbsp;Other columns = Portfolio NAV / index level<br>
@@ -845,14 +1023,14 @@ def _looks_like_nav(file_bytes: bytes, name) -> bool:
 def show_expected_layout():
     """On-screen example of a correct file, shown together with any error that stops the file loading."""
     with st.container(border=True):
-        st.markdown('<div class="section-title" style="font-size:15px;margin-top:0">📋 How your file should look</div>',
+        md('<div class="section-title" style="font-size:15px;margin-top:0">📋 How your file should look</div>',
                     unsafe_allow_html=True)
         ex_c1, ex_c2 = st.columns([3, 2])
         with ex_c1:
-            st.dataframe(A.sample_nav_frame().head(6), hide_index=True, width='stretch')
+            show_table(A.sample_nav_frame().head(6), hide_index=True, width='stretch')
             st.caption("… one row per date — daily, weekly, monthly or quarterly. Row 1 holds the column names.")
         with ex_c2:
-            st.markdown(
+            md(
                 "- **First column = Date** (DD/MM/YYYY, YYYY-MM-DD or real Excel dates)\n"
                 "- **Every other column = one portfolio's NAV** (or an index level), with its name in row 1\n"
                 "- **Only numbers** in the NAV columns — blank cells are fine\n"
@@ -899,7 +1077,7 @@ def pick_sheet(file_bytes: bytes, filename: str, label: str, key: str):
 # ── Guard: nothing to show without a file ────────────────────────────
 if uploaded is None:
     log.info("No file uploaded yet — showing placeholder screen")
-    st.markdown("""
+    md("""
     <div style="text-align:center;padding:60px 40px;color:#3D5470;">
         <div style="font-size:48px;margin-bottom:16px;opacity:0.4">📊</div>
         <div style="font-family:'Syne',sans-serif;font-size:18px;color:#6B85A8;">Upload a file above to begin</div>
@@ -1000,7 +1178,7 @@ with st.expander(check_label, expanded=bool(report.errors or n_warn)):
     for css, icon, msgs in (('check-err', '❌', report.errors), ('check-warn', '⚠️', report.warnings),
                             ('check-ok', '✅', report.ok)):
         for msg in msgs:
-            st.markdown(f'<div class="check-row {css}">{icon} {_md_to_html(msg)}</div>', unsafe_allow_html=True)
+            md(f'<div class="check-row {css}">{icon} {_md_to_html(msg)}</div>', unsafe_allow_html=True)
 
 if report.errors or df_all.empty:
     st.error("This sheet can't be used as NAV data. The reason is in **Data check** above"
@@ -1077,7 +1255,7 @@ def _reset_filters(keys=tuple(FILTER_KEYS)):
 with st.container(border=True):
     ft_title, ft_reset = st.columns([5, 1])
     with ft_title:
-        st.markdown('<div class="section-title" style="font-size:15px;margin-top:0">🎛️ Filters '
+        md('<div class="section-title" style="font-size:15px;margin-top:0">🎛️ Filters '
                     '<span style="font-size:12px;color:#6B85A8;font-weight:400">· apply to every tab</span></div>',
                     unsafe_allow_html=True)
     with ft_reset:
@@ -1146,7 +1324,7 @@ with st.container(border=True):
         end_d = st.date_input("End date", key='f_end', min_value=data_min, max_value=data_max,
                               format="DD/MM/YYYY")
     with fd3:
-        st.markdown('<div style="height:28px"></div>', unsafe_allow_html=True)
+        md('<div style="height:28px"></div>', unsafe_allow_html=True)
         common = st.checkbox(
             "Common period only", key='f_common',
             help="Use only the dates where every selected portfolio (and the benchmark) has data, "
@@ -1199,6 +1377,7 @@ try:
         'c': '1' if common else '0',
         'rfm': 'f' if rf_mode == 'Enter manually' else 'h',
         'rf': f"{st.session_state['rf_rate']:g}",
+        **({'theme': 'light'} if LIGHT else {}),
         'f': freq_choice, 'df': date_format,
     })
 except Exception as e:   # never let link syncing break the app
@@ -1277,7 +1456,7 @@ view_end = df.index.max()
 log.info("Filters applied: portfolios=%d bench=%s dates=[%s → %s] common=%s rf=%s freq=%s",
          len(portfolios), bench_name, df.index.min().date(), view_end.date(), common, rf_desc, freq_label)
 
-BENCH_COLOR = '#94A3B8'
+BENCH_COLOR = '#64748B' if LIGHT else '#94A3B8'
 
 
 def M(nav: pd.Series) -> dict:
@@ -1339,7 +1518,7 @@ with st.expander("📄 Download factsheets  ·  PDF / Risk return profile (Word)
         fs_sig = (tuple(fs_ports), str(df.index.min()), str(view_end), bench_name, rf_desc, fs_conf,
                   fs_mode, freq_label, file_sig, fs_ret_t, fs_ex_t)
         with fs_c2:
-            st.markdown('<div style="height:28px"></div>', unsafe_allow_html=True)
+            md('<div style="height:28px"></div>', unsafe_allow_html=True)
             build_fs = st.button("Build risk return profile" if is_rrp else "Build factsheets", key='fs_build',
                                  width='stretch', disabled=not fs_ports)
 
@@ -1434,7 +1613,7 @@ with c4:
 with c5:
     st.metric("Frequency", freq_label.replace(' (trading days)', '').replace(' (calendar days)', ' (cal.)'))
 
-st.markdown("---")
+md("---")
 
 
 @st.cache_data(show_spinner=False)
@@ -1466,9 +1645,9 @@ tab_summary, tab_perf, tab_nav, tab_dd, tab_yearly, tab_rstd, tab_rsharpe, tab_r
 # ══════════════════════════════════════════════
 with tab_summary:
     log.info("TAB: Summary — rendering portfolio summary cards")
-    st.markdown('<div class="section-title">Data Summary</div>', unsafe_allow_html=True)
+    md('<div class="section-title">Data Summary</div>', unsafe_allow_html=True)
     how_to('summary')
-    st.markdown(
+    md(
         f'<div class="section-sub">{len(portfolios)} portfolios · {len(df)} observations · {freq_label} data</div>',
         unsafe_allow_html=True,
     )
@@ -1482,7 +1661,7 @@ with tab_summary:
         color = PALETTE[i % len(PALETTE)]
         with cols[i % len(cols)]:
             sign = '+' if total_ret >= 0 else ''
-            st.markdown(f"""
+            md(f"""
             <div style="background:#0F1A2E;border:1px solid #1A2B45;border-top:3px solid {color};
                         border-radius:12px;padding:16px;margin-bottom:12px">
               <div style="font-family:'Syne',sans-serif;font-weight:700;color:{color};margin-bottom:10px">{p}</div>
@@ -1506,9 +1685,9 @@ with tab_summary:
             """, unsafe_allow_html=True)
 
     # ── Trailing returns ──────────────────────────────────────────────
-    st.markdown("---")
-    st.markdown('<div class="section-title" style="font-size:15px">Trailing Returns</div>', unsafe_allow_html=True)
-    st.markdown(
+    md("---")
+    md('<div class="section-title" style="font-size:15px">Trailing Returns</div>', unsafe_allow_html=True)
+    md(
         f'<div class="section-sub">As of {view_end.strftime("%d %b %Y")} (the end date in Filters) · '
         'Periods over 1 year are annualised (CAGR) · "Since Inception" starts at each portfolio\'s '
         'first NAV in the file</div>',
@@ -1520,7 +1699,7 @@ with tab_summary:
         trail[f"{bench_name} (Benchmark)"] = A.trailing_returns(bench_full, view_end, tol_days)
     trail_df = pd.DataFrame(trail).T[[k for k, _ in A.TRAILING]]
     trail_df.index.name = 'Portfolio'
-    st.dataframe(
+    show_table(
         text_table(trail_df, lambda x: f"{x*100:+.2f}%"),
         width='stretch',
     )
@@ -1531,10 +1710,10 @@ with tab_summary:
         preview_side = st.radio("Show", ['First 10 rows', 'Last 10 rows'], key='preview_side',
                                 horizontal=True, label_visibility='collapsed')
     with pv_title:
-        st.markdown(f"**Data Preview ({preview_side.lower()})**")
+        md(f"**Data Preview ({preview_side.lower()})**")
     preview_df = (df.head(10) if preview_side == 'First 10 rows' else df.tail(10)).round(2)
     preview_df.index = preview_df.index.strftime('%d %b %Y')
-    st.dataframe(
+    show_table(
         text_table(preview_df, lambda x: f"{x:.2f}"),
         width='stretch',
     )
@@ -1546,9 +1725,9 @@ with tab_summary:
 # ══════════════════════════════════════════════
 with tab_perf:
     log.info("TAB: Performance — computing metrics for %d portfolios", len(portfolios))
-    st.markdown('<div class="section-title">Performance Measures</div>', unsafe_allow_html=True)
+    md('<div class="section-title">Performance Measures</div>', unsafe_allow_html=True)
     how_to('performance')
-    st.markdown(
+    md(
         f'<div class="section-sub">{df.index.min().strftime("%d %b %Y")} → {view_end.strftime("%d %b %Y")} · '
         f'Risk-free: {rf_desc} · {freq_label} data ({ann_factor} periods/yr)'
         f'{" · Benchmark: " + bench_name if bench is not None else ""} · '
@@ -1654,7 +1833,7 @@ with tab_perf:
                                [_spct2(t_probs[c][meth]['avg_ret_when_excess']) for c in portfolios] + ['—']))
 
     col_colors = [PALETTE[i % len(PALETTE)] for i in range(len(portfolios))] + ([BENCH_COLOR] if bench_col else [])
-    st.markdown(metrics_html_table(table_rows, cols_order, col_colors,
+    md(metrics_html_table(table_rows, cols_order, col_colors,
                                    section_break_before={'Benchmark CAGR (same dates)', first_prob_row}),
                 unsafe_allow_html=True)
 
@@ -1671,12 +1850,12 @@ with tab_perf:
 
 
     with st.expander("ℹ️ All metrics and formulas in one table"):
-        st.markdown(METRIC_GLOSSARY)
+        md(METRIC_GLOSSARY)
 
-    st.markdown("---")
+    md("---")
 
     # ── Quick reference cards ─────────────────────────────────────────
-    st.markdown('<div class="section-title" style="font-size:15px">Quick Reference</div>', unsafe_allow_html=True)
+    md('<div class="section-title" style="font-size:15px">Quick Reference</div>', unsafe_allow_html=True)
     qcols = st.columns(min(len(portfolios), 5))
     for i, p in enumerate(portfolios):
         m = all_metrics.get(p, {})
@@ -1687,7 +1866,7 @@ with tab_perf:
         cagr_val = m['cagr'] * 100
         sign = '+' if cagr_val >= 0 else ''
         with qcols[i % len(qcols)]:
-            st.markdown(f"""
+            md(f"""
             <div style="background:#0F1A2E;border:1px solid #1A2B45;border-top:2px solid {color};
                         border-radius:10px;padding:14px;text-align:center;margin-bottom:10px">
               <div style="font-size:11px;color:{color};text-transform:uppercase;letter-spacing:0.07em;margin-bottom:6px">{p}</div>
@@ -1706,7 +1885,7 @@ with tab_nav:
     def _frag_nav():
         """Re-runs on its own when a widget inside it changes, instead of the whole page."""
         log.info("TAB: NAV Curve — rendering NAV chart")
-        st.markdown('<div class="section-title">NAV Curves</div>', unsafe_allow_html=True)
+        md('<div class="section-title">NAV Curves</div>', unsafe_allow_html=True)
         how_to('nav')
 
         rebase = st.checkbox(
@@ -1734,7 +1913,7 @@ with tab_nav:
 
         apply_layout(fig, yaxis_title='NAV (rebased to 100)' if rebase else 'NAV Value')
         fig.update_xaxes(tickformat='%b %Y')
-        st.plotly_chart(fig, width='stretch')
+        show_chart(fig, width='stretch')
         if bench is not None and not rebase:
             st.caption("Tip: tick *Rebase to 100* — the benchmark is an index level, so it is on a different scale.")
         log.info("NAV Curve tab: chart rendered")
@@ -1746,9 +1925,9 @@ with tab_nav:
 # ══════════════════════════════════════════════
 with tab_dd:
     log.info("TAB: Drawdown — computing and rendering drawdown chart")
-    st.markdown('<div class="section-title">Drawdown</div>', unsafe_allow_html=True)
+    md('<div class="section-title">Drawdown</div>', unsafe_allow_html=True)
     how_to('drawdown')
-    st.markdown(
+    md(
         '<div class="section-sub">Peak-to-trough decline · Max drawdown point marked with ✱</div>',
         unsafe_allow_html=True,
     )
@@ -1801,10 +1980,10 @@ with tab_dd:
     fig.update_xaxes(tickformat='%b %Y')
     # Thin dotted zero-line for reference (not the same as the series zero)
     fig.add_hline(y=0, line_dash='dot', line_color='rgba(255,255,255,0.1)', line_width=1)
-    st.plotly_chart(fig, width='stretch')
+    show_chart(fig, width='stretch')
 
     # ── Max Drawdown Summary Table ────────────────────────────────────
-    st.markdown("**Max Drawdown Summary**")
+    md("**Max Drawdown Summary**")
     dd_rows = []
     dd_series = {p: df[p] for p in portfolios}
     if bench is not None:
@@ -1830,18 +2009,18 @@ with tab_dd:
             'Days to Recover': days,
         })
 
-    st.dataframe(pd.DataFrame(dd_rows).set_index('Portfolio'), width='stretch')
+    show_table(pd.DataFrame(dd_rows).set_index('Portfolio'), width='stretch')
     st.caption("Days to Recover = calendar days from the lowest point until the NAV got back to its previous peak.")
 
-    st.markdown("---")
+    md("---")
 
     # ── Schemes during the benchmark's 5 worst drawdowns ─────────────
-    st.markdown('<div class="section-title" style="font-size:15px">How the schemes did in the benchmark\'s '
+    md('<div class="section-title" style="font-size:15px">How the schemes did in the benchmark\'s '
                 '5 worst falls</div>', unsafe_allow_html=True)
     if bench is None:
         st.info("👆 Pick a **Benchmark** in Filters to see how each scheme did during the benchmark's worst falls.")
     else:
-        st.markdown(
+        md(
             f'<div class="section-sub">For each of {bench_name}\'s 5 deepest falls (peak → lowest point), '
             'the scheme\'s return over exactly the same dates, and how long it took to get back.</div>',
             unsafe_allow_html=True,
@@ -1870,7 +2049,7 @@ with tab_dd:
                               legend=dict(orientation='h', y=-0.22, x=0.5, xanchor='center', yanchor='top'),
                               margin=dict(l=60, r=30, t=30, b=110))
             fig.add_hline(y=0, line_color='rgba(255,255,255,0.25)', line_width=1)
-            st.plotly_chart(fig, width='stretch')
+            show_chart(fig, width='stretch')
 
             # Tables: return during the fall, and days to recover
             fall_tbl = pd.DataFrame(
@@ -1907,10 +2086,10 @@ with tab_dd:
                         out.append('')
                 return out
 
-            st.markdown("**Return during each fall** — green = fell less than the benchmark, red = fell more")
-            st.dataframe(text_table(fall_tbl, lambda x: f"{x:+.2%}", _shade_vs_bench, axis=1), width='stretch')
-            st.markdown("**Days to recover**")
-            st.dataframe(days_tbl, width='stretch')
+            md("**Return during each fall** — green = fell less than the benchmark, red = fell more")
+            show_table(text_table(fall_tbl, lambda x: f"{x:+.2%}", _shade_vs_bench, axis=1), width='stretch')
+            md("**Days to recover**")
+            show_table(days_tbl, width='stretch')
             st.caption(
                 "Return = scheme's NAV on the benchmark's low date ÷ its NAV on the benchmark's peak date − 1. "
                 "Days to recover = calendar days from the benchmark's low date until the scheme was back at its own "
@@ -1929,7 +2108,7 @@ with tab_rstd:
     def _frag_rstd():
         """Re-runs on its own when a widget inside it changes, instead of the whole page."""
         log.info("TAB: Rolling Std — rendering rolling volatility chart")
-        st.markdown('<div class="section-title">Rolling Volatility (Annualised Std Dev)</div>', unsafe_allow_html=True)
+        md('<div class="section-title">Rolling Volatility (Annualised Std Dev)</div>', unsafe_allow_html=True)
         how_to('rstd')
 
         std_window = st.slider(
@@ -1956,7 +2135,7 @@ with tab_rstd:
             add_bench_trace(fig, A.rolling_metric(bench, std_window, 'std', ann_factor), 'Ann. Std: %{y:.2f}%')
         apply_layout(fig, yaxis_title='Ann. Std Dev (%)')
         fig.update_xaxes(tickformat='%b %Y')
-        st.plotly_chart(fig, width='stretch')
+        show_chart(fig, width='stretch')
         log.info("Rolling Std tab: chart rendered")
     _frag_rstd()
 
@@ -1969,9 +2148,9 @@ with tab_rsharpe:
     def _frag_rsharpe():
         """Re-runs on its own when a widget inside it changes, instead of the whole page."""
         log.info("TAB: Rolling Sharpe — rendering rolling Sharpe chart")
-        st.markdown('<div class="section-title">Rolling Sharpe Ratio</div>', unsafe_allow_html=True)
+        md('<div class="section-title">Rolling Sharpe Ratio</div>', unsafe_allow_html=True)
         how_to('rsharpe')
-        st.markdown(f'<div class="section-sub">((1 + avg monthly excess return) ^ 12 − 1) ÷ (std of monthly excess returns × √12) · Risk-free: {rf_desc} (÷ 12 per month)</div>',
+        md(f'<div class="section-sub">((1 + avg monthly excess return) ^ 12 − 1) ÷ (std of monthly excess returns × √12) · Risk-free: {rf_desc} (÷ 12 per month)</div>',
                     unsafe_allow_html=True)
 
         sharpe_window = st.slider(
@@ -2001,7 +2180,7 @@ with tab_rsharpe:
         fig.update_xaxes(tickformat='%b %Y')
         # Dotted zero-line: Sharpe > 0 means the portfolio beat the risk-free rate
         fig.add_hline(y=0, line_dash='dot', line_color='rgba(255,255,255,0.1)', line_width=1)
-        st.plotly_chart(fig, width='stretch')
+        show_chart(fig, width='stretch')
         log.info("Rolling Sharpe tab: chart rendered")
     _frag_rsharpe()
 
@@ -2014,7 +2193,7 @@ with tab_rcagr:
     def _frag_rcagr():
         """Re-runs on its own when a widget inside it changes, instead of the whole page."""
         log.info("TAB: Rolling CAGR — detecting optimal window and rendering chart")
-        st.markdown('<div class="section-title">Rolling CAGR</div>', unsafe_allow_html=True)
+        md('<div class="section-title">Rolling CAGR</div>', unsafe_allow_html=True)
         how_to('rcagr')
 
         def _window_arrays(frame: pd.DataFrame) -> tuple[list, int]:
@@ -2055,7 +2234,7 @@ with tab_rcagr:
 
         optimal_window = find_optimal_cagr_window(df, ann_factor)
         log.info("Rolling CAGR tab: optimal window=%d months", optimal_window)
-        st.markdown(f"""
+        md(f"""
             <div class="info-box">
             ℹ️ <b>Default window:</b> <b style="color:#00CFFF">{optimal_window} months</b> — 
             the lookback that happened to produce the highest median rolling CAGR for this dataset 
@@ -2093,10 +2272,10 @@ with tab_rcagr:
         apply_layout(fig, yaxis_title='Rolling CAGR (%)')
         fig.update_xaxes(tickformat='%b %Y')
         fig.add_hline(y=0, line_dash='dot', line_color='rgba(255,255,255,0.1)', line_width=1)
-        st.plotly_chart(fig, width='stretch')
+        show_chart(fig, width='stretch')
 
         # ── Median Rolling CAGR Heatmap Table ────────────────────────────
-        st.markdown("**Median Rolling CAGR by Window (12–60 months)**")
+        md("**Median Rolling CAGR by Window (12–60 months)**")
         log.debug("Rolling CAGR tab: building median CAGR heatmap table")
         heat_data = {}
         heat_arrs, heat_mpo = _window_arrays(df[portfolios])
@@ -2133,7 +2312,7 @@ with tab_rcagr:
             return styles
 
         styled_heat = text_table(heat_df, lambda x: f"{x:+.2f}%", color_column, axis=0)
-        st.dataframe(styled_heat, width='stretch', height=420)
+        show_table(styled_heat, width='stretch', height=420)
         log.info("Rolling CAGR tab: complete")
     _frag_rcagr()
 
@@ -2224,9 +2403,9 @@ with tab_robust:
     def _frag_robust():
         """Re-runs on its own when a widget inside it changes, instead of the whole page."""
         log.info("TAB: Robustness Analysis — scenario bootstrap")
-        st.markdown('<div class="section-title">Robustness Analysis — Win:Loss Scenarios</div>', unsafe_allow_html=True)
+        md('<div class="section-title">Robustness Analysis — Win:Loss Scenarios</div>', unsafe_allow_html=True)
         how_to('robust')
-        st.markdown(
+        md(
             '<div class="section-sub">12-month holding periods starting at every month-end (12-month return = 1-year CAGR). '
             'Win = benchmark 12-month return above 0. For each win probability, windows are drawn with replacement '
             'from the win and loss windows, 1,000 times; fund and benchmark returns from the same window stay together.</div>',
@@ -2246,7 +2425,7 @@ with tab_robust:
                            "(need at least 6 twelve-month windows, i.e. about 1.50 years of data).")
             else:
                 unit = sc['period']
-                st.markdown(
+                md(
                     f'<div class="info-box">📅 {sc["start"].strftime("%b %Y")} → {sc["end"].strftime("%b %Y")} · '
                     f'{sc["n"]} twelve-month windows (window end dates) · {sc["n_win"]} win / {sc["n_loss"]} loss '
                     f'windows for {bench_name} · <b>Actual win probability: {sc["actual_win"]:.2%}</b></div>',
@@ -2263,7 +2442,7 @@ with tab_robust:
                 # ── Line chart: average return by win probability (5% steps + actual) ──
                 f_means = {w: float(np.mean(v)) for w, v in sc['fund'].items()}
                 b_means = {w: float(np.mean(v)) for w, v in sc['bench'].items()}
-                st.plotly_chart(scenario_line_chart(
+                show_chart(scenario_line_chart(
                     [(rb_fund, p_color, f_means), (f"{bench_name} (Benchmark)", BENCH_COLOR, b_means)],
                     sc['actual_win'], f"Average 12-Month Return (1-Year CAGR) by Win Probability — {rb_fund} vs {bench_name}",
                     "Average 12-Month Return"), width='stretch')
@@ -2274,11 +2453,11 @@ with tab_robust:
                 # ── Box plot: portfolio and benchmark side by side (10% steps) ──
                 f_stats = {w: A.box_stats(sc['fund'][w]) for w in BOX_STEPS if w in sc['fund']}
                 b_stats = {w: A.box_stats(sc['bench'][w]) for w in BOX_STEPS if w in sc['bench']}
-                st.plotly_chart(scenario_box_chart(
+                show_chart(scenario_box_chart(
                     [(rb_fund, p_color, f_stats), (f"{bench_name} (Benchmark)", BENCH_COLOR, b_stats)],
                     f"Scenario Analysis of {rb_fund} vs {bench_name}", "12-Month Returns"), width='stretch')
 
-                st.markdown("**Average and median 12-month return by win probability**")
+                md("**Average and median 12-month return by win probability**")
                 summ = pd.DataFrame({
                     f'{rb_fund} — Mean': {f"{w:.2f}": s['mean'] for w, s in f_stats.items()},
                     f'{rb_fund} — Median': {f"{w:.2f}": s['median'] for w, s in f_stats.items()},
@@ -2286,7 +2465,7 @@ with tab_robust:
                     f'{bench_name} — Median': {f"{w:.2f}": s['median'] for w, s in b_stats.items()},
                 })
                 summ.index.name = 'Win Probability'
-                st.dataframe(text_table(summ, lambda x: f"{x:+.2%}"), width='stretch')
+                show_table(text_table(summ, lambda x: f"{x:+.2%}"), width='stretch')
                 st.caption("Box = middle 50% of simulated 12-month returns · line = median · dashed line = mean · "
                            "whiskers = furthest value within 1.50× the box height · circles = outliers. "
                            "Results use a fixed random seed, so they don't change between reruns.")
@@ -2312,10 +2491,10 @@ with tab_risk:
     def _frag_risk():
         """Re-runs on its own when a widget inside it changes, instead of the whole page."""
         log.info("TAB: VaR & CVaR (Monte Carlo)")
-        st.markdown('<div class="section-title">Value at Risk (VaR) &amp; Conditional VaR (CVaR)</div>',
+        md('<div class="section-title">Value at Risk (VaR) &amp; Conditional VaR (CVaR)</div>',
                     unsafe_allow_html=True)
         how_to('risk')
-        st.markdown(
+        md(
             '<div class="section-sub">Monte Carlo: 10,000 possible paths built from blocks of real consecutive months '
             '(stationary block bootstrap) · −8% = an 8% loss</div>',
             unsafe_allow_html=True,
@@ -2357,7 +2536,7 @@ with tab_risk:
             st.warning("Not enough history for Monte Carlo VaR — each portfolio needs at least 24 monthly returns.")
         else:
             # ── 1. Risk ladder: VaR and CVaR side by side, safest at the top ──
-            st.markdown(f'<div class="section-title" style="font-size:15px">How bad can a bad {rk_h}-month period get?'
+            md(f'<div class="section-title" style="font-size:15px">How bad can a bad {rk_h}-month period get?'
                         f'</div>', unsafe_allow_html=True)
             order = sorted(ok_names, key=lambda n: risk[n]['res'][rk_h]['cvar'], reverse=True)
             fig = go.Figure()
@@ -2383,13 +2562,13 @@ with tab_risk:
                               margin=dict(l=10, r=60, t=20, b=60))
             fig.update_yaxes(autorange='reversed')          # safest (smallest loss) at the top
             fig.add_vline(x=0, line_color='rgba(255,255,255,0.3)', line_width=1)
-            st.plotly_chart(fig, width='stretch')
+            show_chart(fig, width='stretch')
             st.caption(f"Top = smallest losses in bad times. **Solid bar = VaR** ({tail_txt} outcomes are worse), "
                        f"**faded bar = CVaR** (average of those worst outcomes). "
                        f"Bars to the right of 0 mean even the worst {tail_txt} simulated periods did not lose money.")
 
             # ── 2. In rupees ──────────────────────────────────────────────
-            st.markdown('<div class="section-title" style="font-size:15px">What it means in rupees</div>',
+            md('<div class="section-title" style="font-size:15px">What it means in rupees</div>',
                         unsafe_allow_html=True)
             amt = st.number_input("Amount invested (₹)", min_value=10_000, value=1_00_00_000, step=10_00_000,
                                   key='risk_amt', format="%d",
@@ -2405,13 +2584,13 @@ with tab_risk:
                     'Average loss in those bad cases': (fmt_inr(c_amt) if c_amt < 0 else f"no loss (gain {fmt_inr(c_amt)})"),
                     'Typical outcome (median)': f"{'+' if r['median'] >= 0 else '−'}{fmt_inr(r['median'] * amt)}",
                 })
-            st.dataframe(pd.DataFrame(inr_rows).set_index('Portfolio'), width='stretch')
+            show_table(pd.DataFrame(inr_rows).set_index('Portfolio'), width='stretch')
             st.caption(f"Based on {fmt_inr(amt)} invested at the start of a {rk_h}-month period, "
                        f"from 10,000 simulated paths per portfolio.")
 
             # ── 3. Simulated outcomes for one portfolio ───────────────────
-            st.markdown("---")
-            st.markdown('<div class="section-title" style="font-size:15px">All 10,000 simulated outcomes</div>',
+            md("---")
+            md('<div class="section-title" style="font-size:15px">All 10,000 simulated outcomes</div>',
                         unsafe_allow_html=True)
             rk_name = st.selectbox("Portfolio", ok_names, key='risk_port')
             r = risk[rk_name]['res'][rk_h]
@@ -2435,13 +2614,13 @@ with tab_risk:
             apply_layout(fig2, xaxis_title=f'Simulated {rk_h}-month return', yaxis_title='Share of the 10,000 paths')
             fig2.update_layout(xaxis_tickformat='.2%', yaxis_tickformat='.2%', height=400, bargap=0.02,
                                hovermode='closest', margin=dict(l=60, r=30, t=40, b=60))
-            st.plotly_chart(fig2, width='stretch')
+            show_chart(fig2, width='stretch')
             st.caption(f"Red bars = the worst {tail_txt} outcomes (the VaR tail); CVaR is their average. "
                        f"{r['p_loss']:.2%} of simulated {rk_h}-month periods for {rk_name} ended with a loss.")
 
             # ── 4. Every holding period at a glance ───────────────────────
-            st.markdown("---")
-            st.markdown('<div class="section-title" style="font-size:15px">Every holding period at a glance</div>',
+            md("---")
+            md('<div class="section-title" style="font-size:15px">Every holding period at a glance</div>',
                         unsafe_allow_html=True)
             grid = {}
             for n in ok_names:
@@ -2461,7 +2640,7 @@ with tab_risk:
                 low = valid.min() if len(valid) else 0
                 return ['' if (pd.isna(v) or v >= 0 or low >= 0)
                         else f'background-color: rgba(255,78,106,{0.08 + 0.32 * (v / low):.2f});' for v in c]
-            st.dataframe(text_table(grid_df, lambda x: f"{x:+.2%}", _neg_shade, axis=0), width='stretch')
+            show_table(text_table(grid_df, lambda x: f"{x:+.2%}", _neg_shade, axis=0), width='stretch')
             blocks = {n: risk[n]['block'] for n in ok_names}
             st.caption("Deeper red = bigger loss within each column. Block length used: "
                        + " · ".join(f"{n}: {b:.2f} m" for n, b in blocks.items() if pd.notna(b)) + ".")
@@ -2478,7 +2657,7 @@ with tab_risk:
                                    for h in (6, 12) if h in h_opts for m in ('VaR', 'CVaR')}
                 sens_df = pd.DataFrame(sens).T
                 sens_df.index.name = 'Block length'
-                st.dataframe(text_table(sens_df, lambda x: f"{x:+.2%}"), width='stretch')
+                show_table(text_table(sens_df, lambda x: f"{x:+.2%}"), width='stretch')
                 st.caption("If these rows are close, the block choice doesn't matter much. If longer blocks give clearly "
                            "worse numbers, bad months in this portfolio tend to come in runs — trust the longer blocks.")
 
@@ -2493,7 +2672,7 @@ with tab_risk:
 # ══════════════════════════════════════════════
 with tab_yearly:
     log.info("TAB: Yearly Returns — computing year-by-year returns")
-    st.markdown('<div class="section-title">Year-wise Returns</div>', unsafe_allow_html=True)
+    md('<div class="section-title">Year-wise Returns</div>', unsafe_allow_html=True)
     how_to('yearly')
 
     # ── Year-by-year return computation ──────────────────────────────
@@ -2560,7 +2739,7 @@ with tab_yearly:
     fig.update_layout(barmode='group', bargap=0.2)
     # Reference line at zero: positive bars above, negative bars below
     fig.add_hline(y=0, line_dash='dot', line_color='rgba(255,255,255,0.15)', line_width=1)
-    st.plotly_chart(fig, width='stretch')
+    show_chart(fig, width='stretch')
 
     # ── Yearly returns styled table ───────────────────────────────────
     table_data = {p: {yr: yearly[p].get(yr, np.nan) for yr in all_years} for p in yearly_cols}
@@ -2596,7 +2775,7 @@ with tab_yearly:
     yearly_df.index.name = 'Year'
     yearly_df.index = yearly_df.index.astype(str)
     styled_yearly = text_table(yearly_df, lambda x: f"{x:+.2f}%", color_row, axis=1)
-    st.dataframe(styled_yearly, width='stretch')
+    show_table(styled_yearly, width='stretch')
     st.caption("— = no data for that year (the portfolio had not started yet, or has no NAVs in that year).")
     log.info("Yearly Returns tab: complete")
 
@@ -2607,9 +2786,9 @@ with tab_yearly:
 with tab_dist:
     log.info("TAB: Distribution — computing monthly return KDE plots for %d portfolios", len(portfolios))
     dist_unit = 'Quarterly' if ann_factor == 4 else 'Monthly'
-    st.markdown(f'<div class="section-title">{dist_unit} Returns Distribution</div>', unsafe_allow_html=True)
+    md(f'<div class="section-title">{dist_unit} Returns Distribution</div>', unsafe_allow_html=True)
     how_to('dist')
-    st.markdown(
+    md(
         '<div class="section-sub">'
         'KDE on independent monthly returns · Dashed = fitted Normal · '
         'Each point = one calendar month · No overlapping windows'
@@ -2765,7 +2944,7 @@ with tab_dist:
             fig.update_xaxes(ticksuffix='%', tickformat='.2f', title_text=f'{dist_unit} Return (%)')
 
             with cols_dist[col]:
-                st.plotly_chart(fig, width='stretch')
+                show_chart(fig, width='stretch')
                 log.debug("Distribution tab '%s': KDE chart rendered", p)
 
     log.info("Distribution tab: all charts rendered — session render complete")
