@@ -502,7 +502,7 @@ METRIC_GLOSSARY = """
 | **Skewness / Kurtosis** | Shape of the return distribution | SKEW of monthly returns ÷ √12; excess KURT of monthly returns ÷ 12 (scaled to a year) |
 | **Capture Ratio** | Gains caught in up markets vs losses taken in down markets | Up capture ÷ Down capture. Each capture uses **monthly** returns (Morningstar method): annualised portfolio return ÷ annualised benchmark return in the benchmark's up (or down) months. Above 1 is better |
 
-*Method*: same as the team's "Statistical Ratios" template. Daily and weekly NAVs are first turned into **month-end** NAVs; all ratios use those monthly returns (quarterly data uses quarterly returns, with 4 instead of 12). The **risk-free rate for a month = annual rate ÷ 12** (fixed rate, or the uploaded history). CAGR and Max Drawdown use every NAV.
+*Method*: same as the team's "Statistical Ratios" template. Daily and weekly NAVs are first turned into **month-end** NAVs; all ratios use those monthly returns (quarterly data uses quarterly returns, with 4 instead of 12). The **risk-free rate for a month = annual rate ÷ 12** (the uploaded history, or a rate entered manually). CAGR and Max Drawdown use every NAV.
 """
 
 
@@ -1048,7 +1048,7 @@ if not st.session_state.get('_qp_applied'):
     st.session_state['f_start'] = _q_date('s', data_min)
     st.session_state['f_end'] = _q_date('e', data_max)
     st.session_state['f_common'] = qp.get('c') == '1'
-    st.session_state['rf_mode'] = 'Upload history' if qp.get('rfm') == 'h' else 'Fixed rate'
+    st.session_state['rf_mode'] = 'Enter manually' if qp.get('rfm') == 'f' else 'Upload history'
     try:
         st.session_state['rf_rate'] = float(qp.get('rf', DEFAULT_RF_PCT))
     except ValueError:
@@ -1083,7 +1083,8 @@ with st.container(border=True):
     with ft_reset:
         st.button("↺ Reset filters", key='reset_filters', on_click=_reset_filters, width='stretch',
                   help="Go back to the default choices: first 5 portfolios, full date range, "
-                       "guessed benchmark, 6.5% risk-free rate. Also clears the settings saved in the link.")
+                       "guessed benchmark, risk-free rate set to 'Upload history'. Also clears the settings "
+                       "saved in the link.")
 
     fc_port, fc_bench = st.columns([3, 2])
 
@@ -1152,12 +1153,13 @@ with st.container(border=True):
                  "so all numbers cover exactly the same period.",
         )
     with fd4:
-        rf_mode = st.radio("Risk-free rate", ['Fixed rate', 'Upload history'], key='rf_mode', horizontal=True,
+        rf_mode = st.radio("Risk-free rate", ['Upload history', 'Enter manually'], key='rf_mode', horizontal=True,
                            help="Used in Sharpe, Sortino, Treynor and Jensen's Alpha. The monthly rate is the "
-                                "annual rate ÷ 12. Upload a history (e.g. 91-day T-bill yields) to use the rate "
-                                "that applied in each month.")
+                                "annual rate ÷ 12.\n\n**Upload history** (recommended): a file with Date + annual "
+                                "yield %, e.g. 91-day T-bill yields, so each month uses the rate of that time.\n\n"
+                                "**Enter manually**: one fixed annual rate for the whole period.")
         rf_series, rf_note = None, ''
-        if rf_mode == 'Fixed rate':
+        if rf_mode == 'Enter manually':
             st.number_input("Annual rate (%)", min_value=0.0, max_value=25.0, step=0.25, key='rf_rate',
                             label_visibility='collapsed')
         else:
@@ -1172,12 +1174,14 @@ with st.container(border=True):
                     log.error("RF file failed: %s", e, exc_info=True)
                     rf_series, rf_note = None, "Could not read the risk-free file."
                 if rf_series is None:
-                    st.error(rf_note + f" Using the fixed rate of {st.session_state['rf_rate']:.2f}% instead.")
+                    st.error(rf_note + f" Using {st.session_state['rf_rate']:.2f}% a year for now — fix the file, "
+                             "or choose **Enter manually**.")
                 else:
                     st.caption(f"✅ {rf_note}")
             else:
-                st.caption(f"Upload a file (Date + annual yield %). Until then the fixed rate of "
-                           f"{st.session_state['rf_rate']:.2f}% is used.")
+                st.warning(f"📤 Please upload the risk-free history (Date + annual yield %, e.g. T-bill). "
+                           f"Until then {st.session_state['rf_rate']:.2f}% a year is used. Don't have a file? "
+                           "Choose **Enter manually**.")
 
 st.session_state['_rf_rate_saved'] = st.session_state['rf_rate']
 rf_const = st.session_state['rf_rate'] / 100
@@ -1193,7 +1197,7 @@ try:
               '' if bench_choice == BENCH_NONE else bench_choice),
         's': str(start_d), 'e': str(end_d),
         'c': '1' if common else '0',
-        'rfm': 'h' if rf_mode == 'Upload history' else 'f',
+        'rfm': 'f' if rf_mode == 'Enter manually' else 'h',
         'rf': f"{st.session_state['rf_rate']:g}",
         'f': freq_choice, 'df': date_format,
     })
